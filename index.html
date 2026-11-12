@@ -333,7 +333,16 @@ const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBh
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 /* ============ APP STATE ============ */
-let db = { areas: [], niveis: [], vagas: [], contatos: [], profiles: [] };
+let db = { areas: [], niveis: [], vagas: [], contatos: [], profiles: [], historico: [] };
+
+// Vagas ainda abertas (as finalizadas ficam só no histórico do RH)
+function vagasAbertas(){ return db.vagas.filter(v => v.status !== 'finalizada'); }
+
+function formatarData(iso){
+  if(!iso) return '—';
+  const d = new Date(iso);
+  return isNaN(d) ? '—' : d.toLocaleDateString('pt-BR');
+}
 let state = {
   currentUser: null,        // {id, email, nome, role}
   adminTab: 'vagas',
@@ -456,7 +465,7 @@ function populateFilters(){
   const deptFilter = document.getElementById('deptFilter');
   const locFilter = document.getElementById('locFilter');
   const curDept = deptFilter.value, curLoc = locFilter.value;
-  const locs = [...new Set(db.vagas.map(v=>v.local))].sort();
+  const locs = [...new Set(vagasAbertas().map(v=>v.local))].sort();
   deptFilter.innerHTML = '<option value="">Todas as áreas</option>' + db.areas.map(a=>`<option value="${escapeHtml(a.nome)}">${escapeHtml(a.nome)}</option>`).join('');
   locFilter.innerHTML = '<option value="">Todas as localidades</option>' + locs.map(l=>`<option value="${escapeHtml(l)}">${escapeHtml(l)}</option>`).join('');
   deptFilter.value = curDept; locFilter.value = curLoc;
@@ -470,7 +479,7 @@ function renderJobs(){
   const dept = document.getElementById('deptFilter').value;
   const loc = document.getElementById('locFilter').value;
 
-  const filtered = db.vagas.filter(v=>{
+  const filtered = vagasAbertas().filter(v=>{
     const matchesQuery = !q || v.titulo.toLowerCase().includes(q) || v.resumo.toLowerCase().includes(q);
     const matchesDept = !dept || v.area === dept;
     const matchesLoc = !loc || v.local === loc;
@@ -738,6 +747,7 @@ function renderAdminDashboard(){
         ${isAdmin ? `<button class="tab-btn ${state.adminTab==='niveis'?'active':''}" onclick="setAdminTab('niveis')">Níveis</button>` : ''}
         ${isAdmin ? `<button class="tab-btn ${state.adminTab==='contatos'?'active':''}" onclick="setAdminTab('contatos')">Contatos</button>` : ''}
         ${isAdmin ? `<button class="tab-btn ${state.adminTab==='admins'?'active':''}" onclick="setAdminTab('admins')">Administradores</button>` : ''}
+        <button class="tab-btn ${state.adminTab==='historico'?'active':''}" onclick="setAdminTab('historico')">Histórico</button>
       </div>
       <div id="adminTabBody"></div>
     </main>
@@ -755,18 +765,20 @@ async function renderAdminTabBody(){
   if(state.adminTab === 'niveis' && isAdmin) return renderAdminNiveis(body);
   if(state.adminTab === 'contatos' && isAdmin) return renderAdminContatos(body);
   if(state.adminTab === 'admins' && isAdmin) return renderAdminAdmins(body);
+  if(state.adminTab === 'historico') return renderAdminHistorico(body);
 }
 
 function renderAdminVagas(body, isAdmin){
+  const abertas = vagasAbertas();
   body.innerHTML = `
     <div class="admin-toolbar">
-      <h3>${db.vagas.length} vaga(s) publicada(s)</h3>
+      <h3>${abertas.length} vaga(s) publicada(s)</h3>
       ${isAdmin ? `<button class="btn btn-primary" onclick="openVagaForm()">+ Nova vaga</button>` : ''}
     </div>
     <table>
       <thead><tr><th>Código</th><th>Título</th><th>Área</th><th>Local</th><th>Nível</th><th>Contato</th>${isAdmin?'<th></th>':''}</tr></thead>
       <tbody>
-        ${db.vagas.map(v=>`<tr>
+        ${abertas.map(v=>`<tr>
             <td><span class="job-code">${escapeHtml(v.codigo)}</span></td>
             <td>${escapeHtml(v.titulo)}</td>
             <td>${escapeHtml(v.area)}</td>
@@ -775,6 +787,7 @@ function renderAdminVagas(body, isAdmin){
             <td>${v.contato ? escapeHtml(v.contato.nome) : '<span style="color:var(--gray);">—</span>'}</td>
             ${isAdmin ? `<td class="row-actions">
               <button class="btn btn-outline btn-sm" onclick="openVagaForm('${v.id}')">Editar</button>
+              <button class="btn btn-outline btn-sm" onclick="openFinalizarVaga('${v.id}')">Finalizar</button>
               <button class="btn btn-danger btn-sm" onclick="deleteVaga('${v.id}')">Excluir</button>
             </td>` : ''}
           </tr>`).join('') || `<tr><td colspan="7" style="text-align:center;color:var(--gray);padding:24px;">Nenhuma vaga cadastrada ainda.</td></tr>`}
@@ -851,6 +864,113 @@ async function openVagaForm(vagaId){
     <div class="form-error" id="vagaError"></div>
     <button class="apply-btn" id="saveVagaBtn" onclick="saveVaga()">${editing ? 'Salvar alterações' : 'Publicar vaga'}</button>
   `, true);
+  // Se "criar nova" for a única opção (lista vazia), o campo de nome já precisa aparecer
+  handleAreaSelectChange();
+  handleNivelSelectChange();
+}
+
+/* ============ FINALIZAR VAGA / HISTÓRICO ============ */
+function openFinalizarVaga(vagaId){
+  const v = db.vagas.find(x=>x.id===vagaId);
+  if(!v) return;
+  openModal(`
+    <button class="modal-close" onclick="closeModal()" aria-label="Fechar">✕</button>
+    <h2>Finalizar vaga</h2>
+    <p style="color:var(--gray);font-size:14px;margin-bottom:14px;">
+      <span class="job-code">${escapeHtml(v.codigo)}</span> ${escapeHtml(v.titulo)}<br>
+      A vaga sai do portal e fica registrada na aba Histórico.
+    </p>
+    <div class="field">
+      <label>Motivo do encerramento</label>
+      <select id="fMotivo" onchange="handleMotivoChange()">
+        <option value="Preenchida">Preenchida</option>
+        <option value="Cancelada">Cancelada</option>
+        <option value="Suspensa">Suspensa</option>
+      </select>
+    </div>
+    <div class="field" id="fSelecionadoWrap">
+      <label>Colaborador selecionado</label>
+      <input type="text" id="fSelecionado" placeholder="Nome de quem ficou com a vaga">
+    </div>
+    <div class="field">
+      <label>Observação <span class="hint">opcional</span></label>
+      <textarea id="fObservacao" rows="3" placeholder="Ex: vaga preenchida por promoção interna"></textarea>
+    </div>
+    <div class="form-error" id="finalizarError"></div>
+    <button class="apply-btn" id="finalizarBtn" onclick="doFinalizarVaga('${v.id}')">Finalizar vaga</button>
+  `);
+}
+
+function handleMotivoChange(){
+  const preenchida = document.getElementById('fMotivo').value === 'Preenchida';
+  document.getElementById('fSelecionadoWrap').style.display = preenchida ? '' : 'none';
+}
+
+async function doFinalizarVaga(vagaId){
+  const motivo = document.getElementById('fMotivo').value;
+  const selecionado = motivo === 'Preenchida' ? document.getElementById('fSelecionado').value.trim() : '';
+  const observacao = document.getElementById('fObservacao').value.trim();
+  const err = document.getElementById('finalizarError');
+  const btn = document.getElementById('finalizarBtn');
+  err.textContent = '';
+
+  if(motivo === 'Preenchida' && !selecionado){ err.textContent = 'Informe o colaborador selecionado.'; return; }
+
+  btn.disabled = true; btn.textContent = 'Finalizando...';
+  const { error } = await sb.rpc('finalizar_vaga_interna', {
+    p_vaga_id: vagaId, p_motivo: motivo, p_selecionado: selecionado || null, p_observacao: observacao || null
+  });
+  if(error){
+    console.error(error);
+    btn.disabled = false; btn.textContent = 'Finalizar vaga';
+    const naoAtivado = error.code === 'PGRST202' || error.code === '42883';
+    err.textContent = naoAtivado
+      ? 'O histórico ainda não foi ativado no banco de dados.'
+      : 'Não foi possível finalizar a vaga. ' + (error.message || '');
+    return;
+  }
+
+  await loadVagas();
+  closeModal();
+  showToast('Vaga finalizada e registrada no histórico.');
+  populateFilters();
+  renderAdminTabBody();
+}
+
+async function loadHistorico(){
+  const { data, error } = await sb.from('vagas_historico_internas').select('*').order('finalizada_em', { ascending:false });
+  db.historico = error ? [] : data;
+  return !error;
+}
+
+async function renderAdminHistorico(body){
+  body.innerHTML = `<p style="color:var(--gray);padding:24px 0;">Carregando histórico...</p>`;
+  const ok = await loadHistorico();
+  if(state.adminTab !== 'historico') return;
+  if(!ok){
+    body.innerHTML = `<div class="form-note">Não foi possível carregar o histórico. Ele pode ainda não ter sido ativado no banco de dados.</div>`;
+    return;
+  }
+  const vazio = '<span style="color:var(--gray);">—</span>';
+  body.innerHTML = `
+    <div class="admin-toolbar"><h3>${db.historico.length} vaga(s) finalizada(s)</h3></div>
+    <table>
+      <thead><tr><th>Código</th><th>Título</th><th>Área</th><th>Aberta em</th><th>Finalizada em</th><th>Motivo</th><th>Selecionado</th><th>Observação</th><th>Finalizada por</th></tr></thead>
+      <tbody>
+        ${db.historico.map(h=>`<tr>
+            <td><span class="job-code">${escapeHtml(h.codigo)}</span></td>
+            <td>${escapeHtml(h.titulo)}</td>
+            <td>${escapeHtml(h.area)}</td>
+            <td>${formatarData(h.aberta_em)}</td>
+            <td>${formatarData(h.finalizada_em)}</td>
+            <td><span class="badge">${escapeHtml(h.motivo)}</span></td>
+            <td>${h.selecionado ? escapeHtml(h.selecionado) : vazio}</td>
+            <td>${h.observacao ? escapeHtml(h.observacao) : vazio}</td>
+            <td>${h.finalizada_por_nome ? escapeHtml(h.finalizada_por_nome) : vazio}</td>
+          </tr>`).join('') || `<tr><td colspan="9" style="text-align:center;color:var(--gray);padding:24px;">Nenhuma vaga finalizada ainda.</td></tr>`}
+      </tbody>
+    </table>
+  `;
 }
 
 function handleContatoSelectChange(){
